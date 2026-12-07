@@ -27,6 +27,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.Serial;
 import java.nio.file.Files;
+import java.util.Set;
 
 record ToolImpl(
     String getName,
@@ -110,6 +111,7 @@ record ToolImpl(
 
         return new ResolvedImpl(
             toolsExt.getObjects(),
+            providers,
             this.getName(),
             module,
             classpathFromGradle,
@@ -182,9 +184,12 @@ record ToolImpl(
         private final @Nullable String mainModule;
         private final Property<JavaLauncher> javaLauncher;
 
-        private @Nullable Boolean useGradle = null;
+        // Lazy classpath: the gradle-vs-download decision is deferred until the
+        // collection is actually resolved, by which point the project's
+        // repositories (e.g. mavenLocal) are guaranteed to be wired up.
+        private final FileCollection lazyClasspath;
 
-        private ResolvedImpl(ObjectFactory objects, String name, ModuleVersionIdentifier module, FileCollection classpathFromGradle, FileCollection classpathFromDownload, @Nullable String mainClass, @Nullable String mainModule, Provider<? extends JavaLauncher> javaLauncher) {
+        private ResolvedImpl(ObjectFactory objects, ProviderFactory providers, String name, ModuleVersionIdentifier module, FileCollection classpathFromGradle, FileCollection classpathFromDownload, @Nullable String mainClass, @Nullable String mainModule, Provider<? extends JavaLauncher> javaLauncher) {
             this.name = name;
             this.module = module;
             this.classpathFromGradle = classpathFromGradle;
@@ -192,20 +197,24 @@ record ToolImpl(
             this.mainClass = mainClass;
             this.mainModule = mainModule;
             this.javaLauncher = objects.property(JavaLauncher.class).value(javaLauncher);
+            this.lazyClasspath = objects.fileCollection().from(
+                providers.provider(() -> {
+                    try {
+                        Set<File> files = classpathFromGradle.getFiles();
+                        if (!files.isEmpty()) {
+                            return files;
+                        }
+                    } catch (Exception e) {
+                        LOGGER.info("Failed to resolve tool via gradle, falling back to download", e);
+                    }
+                    return classpathFromDownload.getFiles();
+                })
+            );
         }
 
         @Override
         public FileCollection getClasspath() {
-            if (useGradle == null) {
-                try {
-                    useGradle = !classpathFromGradle.getFiles().isEmpty();
-                } catch (Exception e) {
-                    LOGGER.info("Failed to download tool using gradle", e);
-                    useGradle = false;
-                }
-            }
-
-            return useGradle ? classpathFromGradle : classpathFromDownload;
+            return this.lazyClasspath;
         }
 
         @Override
